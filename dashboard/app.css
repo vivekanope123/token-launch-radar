@@ -29,7 +29,7 @@ button:hover{border-color:var(--accent)}
 .count{margin-left:auto;color:var(--muted);font-size:13px}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
 .table-wrap{overflow-x:auto}
-table{width:100%;border-collapse:collapse;min-width:760px}
+table{width:100%;border-collapse:collapse;min-width:920px}
 caption{text-align:left;padding:12px 14px;color:var(--muted);font-size:13px}
 th,td{padding:10px 12px;border-top:1px solid var(--line);text-align:left;vertical-align:middle}
 thead th{border-top:0;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.4px}
@@ -46,13 +46,17 @@ tbody tr[data-selected=true]{background:#17333a}
 .bar i{display:block;height:100%;background:var(--accent)}
 .status{display:inline-block;background:#123524;color:#6ee7b7;border:1px solid #1f4d3a;border-radius:99px;padding:2px 9px;font-size:12px;white-space:nowrap}
 .status.live{background:#3a2a10;color:#fcd34d;border-color:#5b4517}
+.verdict{display:inline-block;border-radius:99px;padding:2px 9px;font-size:12px;white-space:nowrap;border:1px solid}
+.verdict.farm{background:#123524;color:#6ee7b7;border-color:#1f4d3a}
+.verdict.watch{background:#3a2a10;color:#fcd34d;border-color:#5b4517}
+.verdict.skip{background:#2a2438;color:#c4b5fd;border-color:#453a63}
 .empty{padding:34px;text-align:center}
 .empty h2{margin:0 0 6px}
 .empty p{color:var(--muted)}
 .model{margin-top:16px;padding:18px 20px}
 .model h2{margin:0 0 6px;font-size:19px}
 .model p{color:var(--muted)}
-.formula{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px 14px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;overflow-x:auto;white-space:nowrap}
+.formula{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px 14px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;overflow-x:auto;white-space:nowrap;margin-bottom:8px}
 .model ol{margin:10px 0 0;padding-left:20px;color:var(--muted)}
 .model li{margin:4px 0}
 dialog.detail{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:14px;max-width:680px;width:calc(100vw - 32px);max-height:calc(100vh - 40px);overflow:auto;padding:0}
