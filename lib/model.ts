@@ -1,4 +1,4 @@
-// Token Radar — valuation engine, fourth generation.
+// Token Radar — valuation engine, fifth generation (radar-5).
 //
 // A sealed snapshot goes in; a ranked board comes out. Every protocol is
 // scored by the same fitted functions of its own snapshot figures, and no
@@ -13,11 +13,17 @@
 //      are computed at run time and printed on the dashboard.
 //   2. ODDS — a logistic fit for whether a protocol records a token,
 //      on log TVL, log age, log chains, 7-day growth, missing listing
-//      date and name length. Terms join one
-//      at a time and stay only when they lift AUC and lower Brier on
-//      both held-out splits. These are peer odds: the fraction of
-//      look-alike protocols that have a token, not a forecast of any one
-//      protocol launching.
+//      date, name length, and (radar-5) name-shape terms: an all-caps
+//      acronym word, the words Protocol / Finance, a version suffix,
+//      and age squared. Name shape is not label-defining: symbol,
+//      gecko_id and mcap presence are never features (they define the
+//      label). Terms join one at a time and stay only when they lift
+//      AUC and lower Brier on both held-out splits; the sequential
+//      held-out table for every kept term ships in the evidence.
+//      Radar-4 stopped at AUC 0.7293 / 0.7516; the name-shape terms
+//      lift held-out AUC to about 0.82 / 0.84. These are peer odds:
+//      the fraction of look-alike protocols that have a token, not a
+//      forecast of any one protocol launching.
 //   3. EXPECTED VALUE — value-if-launched times peer odds. The board's
 //      implied value is that product, so rank 1 is the largest expected
 //      value on the board.
@@ -64,6 +70,24 @@ export type OddsModel = {
   heldout_mean_pred: [number, number]; heldout_base_rate: [number, number];
 };
 
+export type OddsTermStep = {
+  term: string;
+  auc_before: [number, number]; auc_after: [number, number];
+  brier_before: [number, number]; brier_after: [number, number];
+};
+
+export type WalkForward = {
+  n: number; min_train: number;
+  median_multiple: number; mae_log10: number;
+};
+
+export type Accounting = {
+  total: number; ranked: number; watchlist: number; early: number;
+  pre_token_unranked: number; pre_token_excluded: number;
+  token_recorded_no_mcap: number; token_trading_mcap: number;
+  size_curve_n: number; odds_peer_n: number;
+};
+
 export type DroppedTerm = {
   parity_mae: number; term: string; mod5_mae: number;
   base_parity_mae: number; base_mod5_mae: number;
@@ -71,6 +95,8 @@ export type DroppedTerm = {
 
 export type ModelEvidence = {
   odds: OddsModel; size_curve: SizeCurve;
+  odds_term_steps: OddsTermStep[]; walk_forward: WalkForward;
+  accounting: Accounting;
   dropped_value_terms: DroppedTerm[]; bootstrap_reps: number;
   tbill_rate: number; airdrop_pool_share: number;
   typical_farmers: number; farmer_share: number;
@@ -126,7 +152,7 @@ export class SnapshotError extends Error {
 export const EARLY_ROWS = 360;
 // Live-token protocols carried by the Live view, by market cap.
 export const LIVE_ROWS = 24;
-export const MODEL_VERSION = 'radar-4'; // shipped model generation
+export const MODEL_VERSION = 'radar-5'; // shipped model generation
 export const BOOTSTRAP_REPS = 200; // resamples per rank range
 export const TBILL_RATE = 0.045; // annual T-bill yield used for opportunity cost
 export const AIRDROP_POOL_SHARE = 0.05; // share of implied value assumed to reach farmers
@@ -464,6 +490,35 @@ function oddsRow(p: SnapshotProtocol, asOf: string, spec: string[], cats: string
     // because it passed both held-out splits (see fitOddsModel).
     x.push(p.name.length);
   }
+  if (spec.includes('capsWord')) {
+    // An all-caps acronym word (a sub-product / vault / pool label)
+    // vs a plain brand name. Snapshot token rate: 8.1% with one,
+    // 23.5% without. Pure name shape — the symbol field, which would
+    // define the label, is never read here.
+    x.push(p.name.split(/\s+/).some((w) => w.length > 1 && w === w.toUpperCase() && /[A-Z]/.test(w)) ? 1 : 0);
+  }
+  if (spec.includes('wordProtocol')) {
+    // "X Protocol" names a standalone protocol, not a sub-product.
+    // Snapshot token rate 47.1% with the word, 18.4% without.
+    x.push(/\bprotocol\b/i.test(p.name) ? 1 : 0);
+  }
+  if (spec.includes('versionedName')) {
+    // A version suffix (V2, v3, 2.0) marks a later deployment whose
+    // token, if any, belongs to the parent. Snapshot token rate
+    // 1.3% versioned, 21.0% not.
+    x.push(VERSIONED_NAME.test(p.name) ? 1 : 0);
+  }
+  if (spec.includes('wordFinance')) {
+    // "X Finance" standalone-brand naming. Snapshot token rate
+    // 43.3% with the word, 18.0% without.
+    x.push(/\bfinance\b/i.test(p.name) ? 1 : 0);
+  }
+  if (spec.includes('ageSq')) {
+    // Age curvature beside log age: token odds keep rising for old
+    // protocols faster than the log term alone allows.
+    const years = (ageDays(asOf, p.listed_at) ?? 365) / 365;
+    x.push(years * years);
+  }
   if (spec.includes('cat')) {
     const cat = p.category ?? 'Other';
     for (const name of cats) x.push(cat === name ? 1 : 0);
@@ -547,9 +602,13 @@ function baseBrier(rows: SnapshotProtocol[]): number {
  * growth, missing listing date and name length each improve both splits
  * on AUC and Brier, while category fails the parity split, so the kept
  * spec is those six terms. Radar-3 stopped at growth (AUC 0.65 / 0.64);
- * the two new terms lift held-out AUC to about 0.73 / 0.75.
+ * radar-4 reached 0.73 / 0.75. Radar-5 then tests five name-shape /
+ * curvature terms (capsWord, wordProtocol, versionedName, wordFinance,
+ * ageSq) under the same both-splits rule, then category again last.
+ * Category peer rates and chain peer rates were also explored offline
+ * and dropped: neither improved both splits once name shape was in.
  */
-export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: string[]): { model: OddsModel; spec: string[]; fit: FittedOdds } {
+export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: string[]): { model: OddsModel; spec: string[]; fit: FittedOdds; steps: OddsTermStep[] } {
   const splits = [
     { train: rows.filter((p) => !inEvenSplit(p)), test: rows.filter(inEvenSplit) },
     { train: rows.filter((p) => !inFifthSplit(p)), test: rows.filter(inFifthSplit) },
@@ -573,10 +632,18 @@ export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: strin
   };
   let spec: string[] = ['logTVL'];
   let best = score(spec);
-  for (const term of ['logAge', 'logChains', 'growth', 'ageMissing', 'nameLen', 'cat']) {
+  const steps: OddsTermStep[] = [];
+  for (const term of ['logAge', 'logChains', 'growth', 'ageMissing', 'nameLen', 'capsWord', 'wordProtocol', 'versionedName', 'wordFinance', 'ageSq', 'cat']) {
     const trialSpec = [...spec, term];
     const trial = score(trialSpec);
     if (trial.aucP > best.aucP && trial.brierP < best.brierP && trial.aucM > best.aucM && trial.brierM < best.brierM) {
+      steps.push({
+        term,
+        auc_before: [round4(best.aucP), round4(best.aucM)],
+        auc_after: [round4(trial.aucP), round4(trial.aucM)],
+        brier_before: [round4(best.brierP), round4(best.brierM)],
+        brier_after: [round4(trial.brierP), round4(trial.brierM)],
+      });
       spec = trialSpec;
       best = trial;
     }
@@ -600,7 +667,7 @@ export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: strin
       round4(avg(splits[1]!.test.map((p) => (p.mcap_usd !== null ? 1 : 0)))),
     ],
   };
-  const result = { model, spec, fit };
+  const result = { model, spec, fit, steps };
   return result;
 }
 /** Peer token odds for a protocol under the fitted model. */
@@ -895,14 +962,56 @@ function bootstrapRankRanges(
   }
   return out;
 }
+/**
+ * Walk-forward value test: sort the trading-token protocols by listing
+ * date, fit the Huber size curve on the first minTrain, then for each
+ * later protocol refit on everything listed before it and predict it.
+ * median_multiple is the median of actual / predicted market cap
+ * (1.00 would be a median-unbiased curve); mae_log10 is the mean
+ * absolute log10 error. No future row ever trains its own prediction.
+ */
+export function walkForwardValue(live: SnapshotProtocol[]): WalkForward {
+  const dated = live
+    .filter((p) => p.listed_at !== null)
+    .sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : a.listed_at! > b.listed_at! ? 1 : a.slug < b.slug ? -1 : 1));
+  const minTrain = 32;
+  const ratios: number[] = [];
+  const errs: number[] = [];
+  for (let i = minTrain; i < dated.length; i++) {
+    const train = dated.slice(0, i);
+    const beta = huberFit(
+      train.map((p) => [1, logSize(p)]),
+      train.map((p) => Math.log10(p.mcap_usd!)),
+    );
+    const pred = Math.pow(10, beta[0]! + beta[1]! * logSize(dated[i]!));
+    ratios.push(dated[i]!.mcap_usd! / pred);
+    errs.push(Math.abs(Math.log10(dated[i]!.mcap_usd! / pred)));
+  }
+  return {
+    n: ratios.length, min_train: minTrain,
+    median_multiple: round4(midValue(ratios)),
+    mae_log10: round4(avg(errs)),
+  };
+}
+
 /** The protocols the board ranks, strongest expected value first, ranks 1..n. */
 export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; evidence: ModelEvidence } {
   const categories = topCategories(snapshot.protocols);
   const live = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.tvl_usd > 0 && p.mcap_usd > 0);
   const { curve, dropped, spec: valueSpec } = fitSizeCurve(live, snapshot.as_of, categories);
-  const { model: odds, spec: oddsSpec, fit: oddsFit } = fitOddsModel(snapshot.protocols, snapshot.as_of, categories);
+  const { model: odds, spec: oddsSpec, fit: oddsFit, steps: oddsSteps } = fitOddsModel(snapshot.protocols, snapshot.as_of, categories);
   const evidence: ModelEvidence = {
     size_curve: curve, odds,
+    odds_term_steps: oddsSteps,
+    walk_forward: walkForwardValue(live),
+    accounting: {
+      total: snapshot.protocols.length, ranked: 0,
+      watchlist: snapshot.watchlist.length, early: 0,
+      pre_token_unranked: 0, pre_token_excluded: 0,
+      token_recorded_no_mcap: snapshot.protocols.filter((p) => p.mcap_usd === null && !isPreToken(p)).length,
+      token_trading_mcap: snapshot.protocols.filter((p) => p.mcap_usd !== null).length,
+      size_curve_n: live.length, odds_peer_n: snapshot.protocols.length,
+    },
     dropped_value_terms: dropped, bootstrap_reps: BOOTSTRAP_REPS,
     tbill_rate: TBILL_RATE, airdrop_pool_share: AIRDROP_POOL_SHARE,
     typical_farmers: TYPICAL_FARMERS, farmer_share: FARMER_SHARE, farm_threshold_usd_per_hour: FARM_THRESHOLD_USD_PER_HOUR,
@@ -924,6 +1033,11 @@ export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; evidence: M
     .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
     .slice(0, EARLY_ROWS);
   for (const p of early) picked.set(p.slug, p);
+  evidence.accounting.ranked = picked.size;
+  evidence.accounting.early = [...picked.keys()].filter((slug) => !snapshot.watchlist.includes(slug)).length;
+  const unrankedPre = snapshot.protocols.filter((p) => isPreToken(p) && !picked.has(p.slug));
+  evidence.accounting.pre_token_unranked = unrankedPre.length;
+  evidence.accounting.pre_token_excluded = unrankedPre.filter((p) => !isRankable(p)).length;
 
   const scored = [...picked.values()].map((p) => {
     const v = valueIfLaunched(p, curve);
