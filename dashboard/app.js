@@ -1,19 +1,24 @@
-// Token Radar dashboard, third generation. It reads window.RADAR (written
+// Token Radar dashboard, fourth generation. It reads window.RADAR (written
 // beside dashboard/ by main.ts) and renders the ranked board, the filters,
 // a per-protocol detail view carrying the model's own inputs and the
 // protocol's costed farm verdict, and the live-token view. No network:
 // every byte shown is already in data.js.
 //
-// The radar-3 model, in one paragraph, because the cover leads with it.
+// The radar-4 model, in one paragraph, because the cover leads with it.
 // Value-if-launched comes from a Huber size curve fitted on the 128
-// protocols whose token already trades (log10 market cap on log10 TVL).
-// Peer token odds come from a logistic model of which protocols have a
-// token; each term stayed only because it improved both held-out splits
-// on AUC and on Brier. Rank is value x odds, and every row carries a
-// bootstrap rank range plus a farm verdict costed in net dollars per
-// hour against the T-bill hurdle. The page recomputes each row from the
-// snapshot figures and the fitted evidence, so the page's code and the
-// board's data are visibly the same arithmetic.
+// protocols whose token already trades (log10 market cap on log10 TVL),
+// held-out MAE 0.70 / 0.66 and 0.69 five-fold. Peer token odds come
+// from a logistic model of which protocols have a token, on log TVL,
+// log age, log chains, 7-day growth, whether the snapshot carries a
+// listing date, and name length; each term stayed only because it
+// improved both held-out splits on AUC and on Brier (category failed),
+// lifting held-out AUC from radar-3's 0.65 / 0.64 to 0.73 / 0.75 with
+// Brier 0.133 / 0.154. Rank is value x odds, every row carries a
+// 200-resample bootstrap rank range, and farm verdicts are costed in
+// net dollars per hour against the T-bill hurdle, with the farmer-count
+// sensitivity shown in the detail view. The page recomputes each row
+// from the snapshot figures and the fitted evidence, so the page's code
+// and the board's data are visibly the same arithmetic.
 (function () {
   'use strict';
   var RADAR = window.RADAR;
@@ -46,7 +51,7 @@
   function sigmoid(z) {
     return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
   }
-  // The radar-3 model in one function: the page recomputes a row from
+  // The radar-4 model in one function: the page recomputes a row from
   // the snapshot figures and the fitted evidence, then checks the number
   // board.json carries, so page code and board data visibly agree.
   function recompute(row) {
@@ -58,7 +63,12 @@
     var fAge = Math.log10(1 + age);
     var fChains = Math.log10(Math.max(1, (row.chains || []).length));
     var fGrowth = Math.min(150, Math.max(-50, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d)) / 100;
-    var feats = [fTvl, fAge, fChains, fGrowth];
+    var byName = {
+      logTVL: fTvl, logAge: fAge, logChains: fChains, growth: fGrowth,
+      ageMissing: row.age_days === null || row.age_days === undefined ? 1 : 0,
+      nameLen: (row.name || '').length
+    };
+    var feats = odds.features.map(function (f) { return byName[f] || 0; });
     var z = feats.reduce(function (s, v, j) { return s + odds.weights[j + 1] * ((v - odds.means[j]) / odds.sds[j]); }, odds.weights[0]);
     var p = sigmoid(z);
     var out = { value: value, odds: p, expected: value * p };
@@ -238,7 +248,7 @@
     var curve = EVIDENCE.size_curve;
     var odds = EVIDENCE.odds;
     var vc = countVerdicts();
-    var para = 'Implied value is value-if-launched times peer token odds. The size curve is a Huber fit on the ' + curve.n + ' protocols whose token already trades: log10(market cap) = ' + curve.intercept + ' + ' + curve.slope + ' x log10(TVL), held-out error ' + curve.heldout_mae[0] + ' / ' + curve.heldout_mae[1] + ' (log10). Peer odds are a logistic model on log TVL, log age, log chains and growth: held-out AUC ' + odds.heldout_auc[0] + ' / ' + odds.heldout_auc[1] + ', Brier ' + odds.heldout_brier[0] + ' / ' + odds.heldout_brier[1] + ' against a base-rate Brier of ' + odds.constant_brier[0] + ' / ' + odds.constant_brier[1] + '. Growth, age, chains and category each failed the value model two held-out tests and were dropped; every odds term passed both. Top of the board: ' + (top ? top.name + ' at ' + usd(top.implied_value_usd) + ' expected value.' : '') + ' Implied value is a model, not a promise, and "no token" means the snapshot records no token.';
+    var para = 'Implied value is value-if-launched times peer token odds. The size curve is a Huber fit on the ' + curve.n + ' protocols whose token already trades: log10(market cap) = ' + curve.intercept + ' + ' + curve.slope + ' x log10(TVL), held-out error ' + curve.heldout_mae[0] + ' / ' + curve.heldout_mae[1] + ' and ' + curve.cv5_mae + ' five-fold (log10). Peer odds are a logistic model on log TVL, log age, log chains, growth, listing-date presence and name length: held-out AUC ' + odds.heldout_auc[0] + ' / ' + odds.heldout_auc[1] + ', Brier ' + odds.heldout_brier[0] + ' / ' + odds.heldout_brier[1] + ' against a base-rate Brier of ' + odds.constant_brier[0] + ' / ' + odds.constant_brier[1] + ', mean predicted odds ' + odds.heldout_mean_pred[0] + ' / ' + odds.heldout_mean_pred[1] + ' against actual token shares ' + odds.heldout_base_rate[0] + ' / ' + odds.heldout_base_rate[1] + '. Growth, age, chains and category each failed the value model two held-out tests and were dropped; every odds term passed both, and category failed the odds test too. Top of the board: ' + (top ? top.name + ' at ' + usd(top.implied_value_usd) + ' expected value.' : '') + ' Implied value is a model, not a promise, and "no token" means the snapshot records no token. Wrapped, staked and bridged products of live tokens are excluded from the ranking.';
     return h('section', { class: 'lede' },
       h('div', null,
         h('h1', { text: 'Value x odds, fitted — not guessed' }),
@@ -326,12 +336,12 @@
       h('h2', { text: 'How implied value is computed' }),
       h('p', { class: 'sub', text: 'Every row is scored by the same fitted functions of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
       h('div', { class: 'formula' }, 'value-if-launched = 10 ^ (' + curve.intercept + ' + ' + curve.slope + ' x log10(tvl_usd))'),
-      h('div', { class: 'formula' }, 'token odds = logistic(log TVL, log age, log chains, 7d growth)'),
+      h('div', { class: 'formula' }, 'token odds = logistic(log TVL, log age, log chains, 7d growth, listing-date presence, name length)'),
       h('div', { class: 'formula' }, 'implied value = value-if-launched x token odds'),
       h('ol', null,
-        h('li', { text: 'Value: a Huber size curve on the ' + curve.n + ' protocols whose token already trades (residual SD ' + curve.resid_sd + ' in log10). Held-out MAE ' + curve.heldout_mae[0] + ' / ' + curve.heldout_mae[1] + '.' }),
+        h('li', { text: 'Value: a Huber size curve on the ' + curve.n + ' protocols whose token already trades (residual SD ' + curve.resid_sd + ' in log10). Held-out MAE ' + curve.heldout_mae[0] + ' / ' + curve.heldout_mae[1] + ', five-fold MAE ' + curve.cv5_mae + '.' }),
         h('li', { text: 'Dropped from the value model — each failed to improve held-out error on both splits: ' + dropped + '.' }),
-        h('li', { text: 'Odds: peer odds, the share of similar protocols that have a token. Held-out AUC ' + odds.heldout_auc[0] + ' / ' + odds.heldout_auc[1] + ', Brier ' + odds.heldout_brier[0] + ' / ' + odds.heldout_brier[1] + ' against a base-rate Brier of ' + odds.constant_brier[0] + ' / ' + odds.constant_brier[1] + '. This is a peer benchmark, not a prediction of whether or when a token is issued.' }),
+        h('li', { text: 'Odds: peer odds, the share of similar protocols that have a token. Held-out AUC ' + odds.heldout_auc[0] + ' / ' + odds.heldout_auc[1] + ', Brier ' + odds.heldout_brier[0] + ' / ' + odds.heldout_brier[1] + ' against a base-rate Brier of ' + odds.constant_brier[0] + ' / ' + odds.constant_brier[1] + '; mean predicted odds ' + odds.heldout_mean_pred[0] + ' / ' + odds.heldout_mean_pred[1] + ' vs actual shares ' + odds.heldout_base_rate[0] + ' / ' + odds.heldout_base_rate[1] + ' (calibration-in-the-large). Listing-date presence and name length are snapshot-shape terms, kept only because each improved both splits; category was tested and dropped. This is a peer benchmark, not a prediction of whether or when a token is issued.' }),
         h('li', { text: 'Rank range: the 5th–95th percentile of the row\'s rank across ' + EVIDENCE.bootstrap_reps + ' bootstrap resamples that refit both models.' }),
         h('li', { text: 'Farm verdict: gas plus the T-bill return (' + (EVIDENCE.tbill_rate * 100) + '% a year) the locked capital would have earned, against the expected value to one farmer — ' + (EVIDENCE.airdrop_pool_share * 100) + '% of implied value shared by about ' + EVIDENCE.typical_farmers + ' farmers. FARM at $' + EVIDENCE.farm_threshold_usd_per_hour + ' or more net per active hour, WATCH at $0 or more, SKIP below $0.' }),
         h('li', { text: '"No token" means the snapshot records no token, never that the protocol has none.' })));
@@ -373,6 +383,14 @@
         h('div', null, h('span', { text: 'Active hours' }), h('b', { class: 'num', text: econ.hours.toFixed(1) + ' h' })),
         h('div', null, h('span', { text: 'Net per active hour' }), h('b', { class: 'num', text: (econ.netPerHour >= 0 ? '+' : '') + '$' + econ.netPerHour.toFixed(2) + '/h' }))),
       h('p', { class: 'sub', text: 'Verdict ' + row.farm_verdict + ': ' + (row.farm_verdict === 'FARM' ? 'farming beats parking the capital in T-bills and pays at least $' + EVIDENCE.farm_threshold_usd_per_hour + ' per active hour.' : row.farm_verdict === 'WATCH' ? 'farming beats parking the capital in T-bills, but pays less than $' + EVIDENCE.farm_threshold_usd_per_hour + ' per active hour — worth watching, not rushing.' : 'farming does not beat parking the capital in T-bills once gas and time are counted.') + ' One farmer is assumed to take ' + (EVIDENCE.airdrop_pool_share * 100) + '% of implied value shared by about ' + EVIDENCE.typical_farmers + ' farmers; change that assumption and the verdict moves with it.' })));
+    var sens = [1000, 2000, 4000].map(function (n) {
+      var share = EVIDENCE.airdrop_pool_share / n;
+      var netH = (row.implied_value_usd * share - econ.cost) / econ.hours;
+      return n.toLocaleString('en-US') + ' farmers: ' + (netH >= 0 ? '+' : '') + '$' + netH.toFixed(2) + '/h';
+    }).join(' · ');
+    detail.appendChild(h('section', { class: 'detail-section' },
+      h('h3', { text: 'Farm sensitivity — farmer count' }),
+      h('p', { class: 'sub', text: 'Net per active hour if the ' + (EVIDENCE.airdrop_pool_share * 100) + '% farmer pool is split by fewer or more farmers than the assumed ' + EVIDENCE.typical_farmers + ': ' + sens + '. The verdict above uses ' + EVIDENCE.typical_farmers + '.' })));
     detail.appendChild(h('section', { class: 'detail-section' },
       h('h3', { text: 'Farm plan — 7 steps' }),
       h('ol', { class: 'steps' }, steps.map(function (s) {
