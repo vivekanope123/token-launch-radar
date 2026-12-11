@@ -1,7 +1,7 @@
 // Token Radar — entrypoint. Node 22, standard library only.
 //
 // Reads the sealed snapshot (by default /input/snapshot.json, or whatever
-// --input points at), scores every pre-token protocol with the radar-3
+// --input points at), scores every pre-token protocol with the radar-4
 // model in lib/model.ts, and writes the ranked board to board.json, the
 // dashboard's data to data.js, copies of dashboard/ and screenshots/, and
 // dossier.json rebuilt by buildDossier from vendor/makefun-board.ts.
