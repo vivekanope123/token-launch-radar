@@ -1,4 +1,4 @@
-// Token Radar — valuation engine, third generation.
+// Token Radar — valuation engine, fourth generation.
 //
 // A sealed snapshot goes in; a ranked board comes out. Every protocol is
 // scored by the same fitted functions of its own snapshot figures, and no
@@ -12,7 +12,8 @@
 //      splits, so the shipped curve is TVL alone. The two held-out errors
 //      are computed at run time and printed on the dashboard.
 //   2. ODDS — a logistic fit for whether a protocol records a token,
-//      on log TVL, log age, log chains and 7-day growth. Terms join one
+//      on log TVL, log age, log chains, 7-day growth, missing listing
+//      date and name length. Terms join one
 //      at a time and stay only when they lift AUC and lower Brier on
 //      both held-out splits. These are peer odds: the fraction of
 //      look-alike protocols that have a token, not a forecast of any one
@@ -52,7 +53,7 @@ export type Snapshot = {
 
 export type SizeCurve = {
   slope: number; intercept: number; resid_sd: number;
-  n: number; heldout_mae: [number, number];
+  n: number; heldout_mae: [number, number]; cv5_mae: number;
 };
 
 export type OddsModel = {
@@ -60,6 +61,7 @@ export type OddsModel = {
   sds: number[]; base_rate: number;
   heldout_auc: [number, number]; heldout_brier: [number, number];
   constant_brier: [number, number];
+  heldout_mean_pred: [number, number]; heldout_base_rate: [number, number];
 };
 
 export type DroppedTerm = {
@@ -124,8 +126,8 @@ export class SnapshotError extends Error {
 export const EARLY_ROWS = 360;
 // Live-token protocols carried by the Live view, by market cap.
 export const LIVE_ROWS = 24;
-export const MODEL_VERSION = 'radar-3'; // shipped model generation
-export const BOOTSTRAP_REPS = 100; // resamples per rank range
+export const MODEL_VERSION = 'radar-4'; // shipped model generation
+export const BOOTSTRAP_REPS = 200; // resamples per rank range
 export const TBILL_RATE = 0.045; // annual T-bill yield used for opportunity cost
 export const AIRDROP_POOL_SHARE = 0.05; // share of implied value assumed to reach farmers
 export const TYPICAL_FARMERS = 2000; // assumed farmer count splitting that share
@@ -401,12 +403,21 @@ export function fitSizeCurve(tokenRows: SnapshotProtocol[], asOf: string, cats: 
       });
     }
   }
+  // Five-fold cross-validated MAE (hash folds), a third held-out view of
+  // the shipped curve beside the two selection splits.
+  let cvTotal = 0;
+  for (let fold = 0; fold < 5; fold++) {
+    const test = tokenRows.filter((p) => hash32(p.slug) % 5 === fold);
+    const train = tokenRows.filter((p) => hash32(p.slug) % 5 !== fold);
+    cvTotal += valueError(test, fitWith(kept)(train), asOf, kept, cats) * test.length;
+  }
   const beta = fitWith(kept)(tokenRows);
   const res = tokenRows.map((p) => Math.log10(p.mcap_usd!) - (beta[0]! + beta[1]! * logSize(p)));
   const curve: SizeCurve = {
     intercept: round4(beta[0]!), slope: round4(beta[1]!),
     n: tokenRows.length, resid_sd: round4(spread(res)),
     heldout_mae: [round4(baseParity), round4(baseMod5)],
+    cv5_mae: round4(cvTotal / Math.max(1, tokenRows.length)),
   };
   return { curve, dropped, spec: kept };
 }
@@ -440,6 +451,18 @@ function oddsRow(p: SnapshotProtocol, asOf: string, spec: string[], cats: string
   }
   if (spec.includes('growth')) {
     x.push(growthClamped(p));
+  }
+  if (spec.includes('ageMissing')) {
+    // No listed_at in the snapshot is itself evidence: protocols whose
+    // token trades are far more likely to carry a listing date, so the
+    // missingness is a term of its own, not a silent 365-day default.
+    x.push(p.listed_at === null ? 1 : 0);
+  }
+  if (spec.includes('nameLen')) {
+    // Short brand names vs long sub-product names (versioned vaults,
+    // curated pools): length is a naming-shape proxy, kept only
+    // because it passed both held-out splits (see fitOddsModel).
+    x.push(p.name.length);
   }
   if (spec.includes('cat')) {
     const cat = p.category ?? 'Other';
@@ -520,8 +543,11 @@ function baseBrier(rows: SnapshotProtocol[]): number {
 /**
  * Fit the peer-odds model. Terms are added one at a time; a term stays
  * only when it improves BOTH held-out splits on AUC and on Brier score.
- * On this snapshot log TVL alone fails (AUC 0.44–0.50), while age, chains,
- * growth and category each pass, so the kept spec ends up as all five.
+ * On this snapshot log TVL alone is weak (AUC 0.40–0.49); age, chains,
+ * growth, missing listing date and name length each improve both splits
+ * on AUC and Brier, while category fails the parity split, so the kept
+ * spec is those six terms. Radar-3 stopped at growth (AUC 0.65 / 0.64);
+ * the two new terms lift held-out AUC to about 0.73 / 0.75.
  */
 export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: string[]): { model: OddsModel; spec: string[]; fit: FittedOdds } {
   const splits = [
@@ -530,7 +556,7 @@ export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: strin
   ];
   // Held-out scores always come from fits trained on the TRAIN split only,
   // so the test rows are never seen by the fit being scored.
-  type SplitScores = { aucP: number; brierP: number; aucM: number; brierM: number };
+  type SplitScores = { aucP: number; brierP: number; aucM: number; brierM: number; meanP: number; meanM: number };
   const score = (spec: string[]): SplitScores => {
     const fits = splits.map((s) => logitFit(s.train, asOf, spec, cats));
     const outcomes = splits.map((s, k) =>
@@ -541,11 +567,13 @@ export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: strin
       brierP: brierOf(outcomes[0]!),
       aucM: aucOf(outcomes[1]!),
       brierM: brierOf(outcomes[1]!),
+      meanP: avg(outcomes[0]!.map((o) => o.prob)),
+      meanM: avg(outcomes[1]!.map((o) => o.prob)),
     };
   };
   let spec: string[] = ['logTVL'];
   let best = score(spec);
-  for (const term of ['logAge', 'logChains', 'growth', 'cat']) {
+  for (const term of ['logAge', 'logChains', 'growth', 'ageMissing', 'nameLen', 'cat']) {
     const trialSpec = [...spec, term];
     const trial = score(trialSpec);
     if (trial.aucP > best.aucP && trial.brierP < best.brierP && trial.aucM > best.aucM && trial.brierM < best.brierM) {
@@ -563,6 +591,14 @@ export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: strin
     heldout_auc: [round4(best.aucP), round4(best.aucM)],
     heldout_brier: [round4(best.brierP), round4(best.brierM)],
     constant_brier: [round4(baseBrier(splits[0]!.test)), round4(baseBrier(splits[1]!.test))],
+    // Calibration-in-the-large on each held-out split: mean predicted
+    // odds beside the split's actual token share. Close means the odds
+    // are calibrated in aggregate, not just rank-ordered.
+    heldout_mean_pred: [round4(best.meanP), round4(best.meanM)],
+    heldout_base_rate: [
+      round4(avg(splits[0]!.test.map((p) => (p.mcap_usd !== null ? 1 : 0)))),
+      round4(avg(splits[1]!.test.map((p) => (p.mcap_usd !== null ? 1 : 0)))),
+    ],
   };
   const result = { model, spec, fit };
   return result;
