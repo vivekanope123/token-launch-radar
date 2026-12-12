@@ -1,9 +1,11 @@
-// Take the three token-radar screenshots with Playwright Chromium.
+// Take the four token-radar screenshots with Playwright Chromium.
 // Run after `npx playwright install chromium`:
 //   node shots.mjs
 // Reads out/dashboard/index.html (built by main.ts) and writes
 // screenshots/1-board.png (board), 2-detail.png (protocol detail view),
-// 3-filtered.png (filtered view). Viewport 1440x900, the gate's caps.
+// 3-filtered.png (filtered view), 4-evidence.png (evidence panel).
+// Viewport 1440x900, the gate's caps. Full-quality PNGs: radar-6 does
+// not palette-quantize, so the dossier carries readable evidence.
 import { chromium } from 'playwright';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
@@ -31,5 +33,10 @@ await page.selectOption('#category', { label: 'Lending' });
 await page.waitForTimeout(500);
 await page.screenshot({ path: join(here, 'screenshots/3-filtered.png') });
 
+// 4. The evidence panel: calibration, coefficients, dropped terms.
+await page.goto(page_url + '#evidence=1');
+await page.waitForTimeout(800);
+await page.screenshot({ path: join(here, 'screenshots/4-evidence.png') });
+
 await browser.close();
-console.log('shots: 1-board.png, 2-detail.png, 3-filtered.png written');
+console.log('shots: 1-board.png, 2-detail.png, 3-filtered.png, 4-evidence.png written');
