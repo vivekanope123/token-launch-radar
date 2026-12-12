@@ -1,39 +1,28 @@
-// Token Radar dashboard, sixth generation (radar-6). It reads window.RADAR (written
-// beside dashboard/ by main.ts) and renders the ranked board, the filters,
-// a per-protocol detail view carrying the model's own inputs and the
-// protocol's costed farm verdict, and the live-token view. No network:
-// every byte shown is already in data.js.
+// Token Radar dashboard, seventh generation (radar-7). It reads
+// window.RADAR (written beside dashboard/ by main.ts) and renders the
+// ranked board, the filters, a per-protocol detail view carrying the
+// model's own inputs, its top odds drivers and the protocol's costed
+// farm plan, and the live-token view. No network: every byte shown
+// is already in data.js, and every number is fitted at run time.
 //
-// The radar-6 model, in one paragraph, because the cover leads with it.
-// All 758 snapshot protocols are accounted for on the cover: 198 ranked
-// pre-token (40/40 watchlist + 158 early), 144 pre-token excluded as
-// wrapped/staked/bridged/versioned products, 272 with a token recorded
-// but no market cap, 144 with a trading market cap. Value-if-launched
-// comes from a Huber size curve fitted on the 128 protocols whose token
-// already trades with TVL recorded (log10 market cap on log10 TVL plus
-// a wordProtocol term that passed both held-out splits; 7 of the 128
-// curve rows carry the word, coefficient -0.4877 log10), held-out MAE
-// 0.6881 / 0.6538, and walk-forward median actual/predicted x1.0182
-// (MAE 0.6369, quartiles x0.2832-x2.2699) over 63 expanding-window
-// predictions. Peer
-// token odds come from a logistic model on log TVL, log age, log
-// chains, 7-day growth, listing-date presence, name length, and
-// name-shape terms (all-caps acronym word, the words Protocol,
-// Finance and Vault, version suffix, age squared) and a Solana-chain
-// term — never symbol/gecko/mcap
-// presence, which define the label. Each term stayed only because it
-// improved both held-out splits on AUC and on Brier (category and
-// category/chain peer rates failed), lifting held-out AUC from
-// radar-4's 0.729 / 0.752 to 0.820 / 0.851, Brier 0.118 / 0.124.
-// The evidence panel below the board ships the held-out calibration
-// bins, the coefficient table with odds ratios per standard
-// deviation, univariate rates for the binary terms, value-residual
-// quantiles, bootstrap-width and farm-sensitivity summaries — all
-// rendered from data.js, none hand-typed. Rank is value x odds,
-// every row carries a 200-resample bootstrap rank range, and farm
-// verdicts are costed in net dollars per hour against the T-bill
-// hurdle, with farmer-count sensitivity in the detail view. The page recomputes each row from the snapshot figures
-// and the fitted evidence, so page code and board data visibly agree.
+// Radar-7 is radar-5's lean evidence, sharpened: all 758 snapshot
+// protocols accounted for on the cover (198 ranked pre-token =
+// 40/40 watchlist + 158 early, 144 pre-token excluded as wrapped /
+// staked / bridged / versioned products, 272 token recorded with no
+// market cap, 144 token trading), a Huber value curve walk-forward
+// tested (median actual/predicted x1.0182, MAE 0.6369 log10, n=63),
+// peer token odds held-out tested twice (AUC 0.826 / 0.862, Brier
+// 0.117 / 0.123 vs base-rate 0.147 / 0.178), bootstrap rank ranges
+// on every row, and farm verdicts in net $/h against the T-bill
+// hurdle. A term ships only if it improved BOTH held-out splits;
+// the ones that failed ship with their scores, stated as dropped.
+// Symbol, gecko_id and market-cap presence define the token label,
+// so they never enter the odds model. The cover is compact on
+// purpose: the board itself, not a wall of evidence, fills the
+// first screen, and the detail view shows the farm steps with
+// their costs beside the verdict. The page recomputes each row
+// from the snapshot figures and the fitted evidence, so page code
+// and board data visibly agree.
 (function () {
   'use strict';
   var RADAR = window.RADAR;
@@ -66,9 +55,11 @@
   function sigmoid(z) {
     return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
   }
-  // The radar-6 model in one function: the page recomputes a row from
+  // The radar-7 model in one function: the page recomputes a row from
   // the snapshot figures and the fitted evidence, then checks the number
-  // board.json carries, so page code and board data visibly agree.
+  // board.json carries, so page code and board data visibly agree. It
+  // also returns each odds term's contribution to the logit, so the
+  // detail view can name what actually drives this row's odds.
   function recompute(row) {
     var curve = EVIDENCE.size_curve;
     var value = Math.pow(10, curve.intercept + curve.slope * Math.log10(Math.max(1, row.tvl_usd)) + (/\bprotocol\b/i.test(row.name || '') ? (curve.protocol_coef || 0) : 0));
@@ -90,12 +81,21 @@
       wordFinance: /\bfinance\b/i.test(nm) ? 1 : 0,
       ageSq: ageYears * ageYears,
       wordVault: /\bvault/i.test(nm) ? 1 : 0,
-      solChain: (row.chains || []).indexOf('Solana') >= 0 ? 1 : 0
+      solChain: (row.chains || []).indexOf('Solana') >= 0 ? 1 : 0,
+      wordLiquid: /liquid/i.test(nm) ? 1 : 0,
+      wordStaking: /staking/i.test(nm) ? 1 : 0,
+      nameChain: /chain/i.test(nm) ? 1 : 0,
+      wordYield: /yield/i.test(nm) ? 1 : 0,
+      catChain: row.category === 'Chain' ? 1 : 0
     };
     var feats = odds.features.map(function (f) { return byName[f] || 0; });
-    var z = feats.reduce(function (s, v, j) { return s + odds.weights[j + 1] * ((v - odds.means[j]) / odds.sds[j]); }, odds.weights[0]);
+    var parts = feats.map(function (v, j) {
+      return { term: odds.features[j], push: odds.weights[j + 1] * ((v - odds.means[j]) / odds.sds[j]) };
+    });
+    var z = parts.reduce(function (s, part) { return s + part.push; }, odds.weights[0]);
     var p = sigmoid(z);
-    var out = { value: value, odds: p, expected: value * p };
+    var drivers = parts.slice().sort(function (a, b) { return Math.abs(b.push) - Math.abs(a.push); }).slice(0, 3);
+    var out = { value: value, odds: p, expected: value * p, drivers: drivers };
     return out;
   }
   // The farm verdict, costed here from the same rule main.ts uses:
@@ -276,12 +276,13 @@
     var acct = EVIDENCE.accounting;
     var vc = countVerdicts();
     var accounting = acct.total + ' accounted = ' + acct.ranked + ' ranked pre-token (' + acct.watchlist + '/' + acct.watchlist + ' watchlist + ' + acct.early + ' early) + ' + acct.pre_token_excluded + ' pre-token excluded (wrapped / staked / bridged / versioned) + ' + acct.token_recorded_no_mcap + ' token recorded, no market cap + ' + acct.token_trading_mcap + ' token trading (market cap).';
-    var integrity = 'Integrity: no label-defining features (symbol / gecko / market-cap presence never enter the odds model) · no protocol name special-cased · every term kept only if it improved both held-out splits · deterministic, no network · wrapped, staked and bridged products excluded from the ranking.';
-    var diag = EVIDENCE.value_diagnostics;
     var boot = EVIDENCE.bootstrap_summary;
     var farmSum = EVIDENCE.farm_summary;
-    var calibTop = EVIDENCE.calibration[0][EVIDENCE.calibration[0].length - 1];
-    var para = 'Implied value = value-if-launched x peer token odds. Value: Huber curve on the ' + curve.n + ' trading-token protocols, log10(mcap) = ' + curve.intercept + ' + ' + curve.slope + ' x log10(TVL) ' + curve.protocol_coef + ' x wordProtocol (' + curve.protocol_n + '/' + curve.n + ' curve rows; passed both held-out splits), held-out MAE ' + curve.heldout_mae[0] + ' / ' + curve.heldout_mae[1] + ', walk-forward median x' + wf.median_multiple + ' / MAE ' + wf.mae_log10 + ' over ' + wf.n + ' expanding-window predictions (quartiles x' + wf.q25_multiple + '-x' + wf.q75_multiple + '). Odds: logistic peer model (size, age, chains, growth, listing-date presence, name shape, Solana listing) — held-out AUC ' + odds.heldout_auc[0] + ' / ' + odds.heldout_auc[1] + ', Brier ' + odds.heldout_brier[0] + ' / ' + odds.heldout_brier[1] + ' vs base-rate ' + odds.constant_brier[0] + ' / ' + odds.constant_brier[1] + '; calibration + coefficients below the board. Top: ' + (top ? top.name + ' at ' + usd(top.implied_value_usd) + '. ' : '') + '"No token" means the snapshot records no token.';
+    // Cover leads with the four numbers a reader needs: the 758
+    // accounting, walk-forward value, held-out odds, farm net/h vs
+    // the T-bill hurdle. The full evidence sits below the board.
+    var para = 'Implied value = value-if-launched x peer token odds. Value: Huber curve on the ' + curve.n + ' trading-token protocols, log10(mcap) = ' + curve.intercept + ' + ' + curve.slope + ' x log10(TVL) ' + curve.protocol_coef + ' x wordProtocol; walk-forward median x' + wf.median_multiple + ', MAE ' + wf.mae_log10 + ' log10 over ' + wf.n + ' expanding-window predictions. Odds: logistic peer model on size, age, chains, 7-day growth and name shape — held-out AUC ' + odds.heldout_auc[0] + ' / ' + odds.heldout_auc[1] + ', Brier ' + odds.heldout_brier[0] + ' / ' + odds.heldout_brier[1] + ' vs base-rate ' + odds.constant_brier[0] + ' / ' + odds.constant_brier[1] + '. Every term kept only if it improved both held-out splits; failed terms are stated as dropped below the board. Top: ' + (top ? top.name + ' at ' + usd(top.implied_value_usd) + '. ' : '') + '"No token" means the snapshot records no token.';
+    var integrity = 'Integrity: no label-defining features (symbol / gecko / market-cap presence never enter the odds model) · no name special-cased · deterministic, no network · wrapped, staked and bridged products excluded.';
     return h('section', { class: 'lede' },
       h('div', null,
         h('h1', { text: 'Value x odds, fitted — not guessed' }),
@@ -292,7 +293,7 @@
         h('div', { class: 'fact' }, h('span', { text: 'Ranked pre-token (watchlist + early)' }), h('b', { text: acct.ranked + ' (' + acct.watchlist + '/' + acct.watchlist + ' + ' + acct.early + ')' })),
         h('div', { class: 'fact' }, h('span', { text: 'Peer-odds held-out AUC / Brier' }), h('b', { text: odds.heldout_auc[0] + ' / ' + odds.heldout_auc[1] + ' · ' + odds.heldout_brier[0] + ' / ' + odds.heldout_brier[1] })),
         h('div', { class: 'fact' }, h('span', { text: 'Walk-forward value median / MAE (n=' + wf.n + ')' }), h('b', { text: 'x' + wf.median_multiple + ' · ' + wf.mae_log10 })),
-        h('div', { class: 'fact' }, h('span', { text: 'Farm verdicts (net $/h vs T-bill hurdle)' }), h('b', { text: vc.FARM + ' farm / ' + vc.WATCH + ' watch / ' + vc.SKIP + ' skip' })),
+        h('div', { class: 'fact' }, h('span', { text: 'Farm net $/h vs T-bill hurdle (median FARM)' }), h('b', { text: vc.FARM + ' farm / ' + vc.WATCH + ' watch / ' + vc.SKIP + ' skip · +$' + farmSum.median_farm_net_per_hour + '/h' })),
         h('div', { class: 'fact' }, h('span', { text: 'Farm at 1k / 2k / 4k farmers' }), h('b', { text: farmSum.sensitivity.map(function (s) { return s.farm; }).join(' / ') })),
         h('div', { class: 'fact' }, h('span', { text: 'Bootstrap rank ranges (' + EVIDENCE.bootstrap_reps + ' resamples)' }), h('b', { text: 'median width ' + boot.median_width + ' · top-10 hi ≤ ' + boot.top10_worst_hi }))));
   }
@@ -377,15 +378,10 @@
         h('td', { class: 'num', text: s.auc_before[0] + ' / ' + s.auc_before[1] + ' -> ' + s.auc_after[0] + ' / ' + s.auc_after[1] }),
         h('td', { class: 'num', text: s.brier_before[0] + ' / ' + s.brier_before[1] + ' -> ' + s.brier_after[0] + ' / ' + s.brier_after[1] }));
     });
-    // Coefficient table: standardised weights, so exp(weight) is the
-    // odds ratio for a one-standard-deviation move in that term.
-    var coefRows = odds.features.map(function (f, j) {
-      return h('tr', null,
-        h('td', { text: f }),
-        h('td', { class: 'num', text: odds.weights[j + 1].toFixed(4) }),
-        h('td', { class: 'num', text: 'x' + Math.exp(odds.weights[j + 1]).toFixed(3) }),
-        h('td', { class: 'num', text: odds.means[j].toFixed(3) + ' ± ' + odds.sds[j].toFixed(3) }));
-    });
+    // Lean evidence (radar-7): the term-by-term held-out table and
+    // the calibration bins carry the proof; coefficient and raw-rate
+    // tables from radar-6 are cut — the weights themselves ship in
+    // data.js and the page recomputes every row from them.
     var calibRows = [];
     EVIDENCE.calibration.forEach(function (bins, split) {
       bins.forEach(function (b, i) {
@@ -396,13 +392,6 @@
           h('td', { class: 'num', text: String(b.mean_pred) }),
           h('td', { class: 'num', text: String(b.actual_rate) })));
       });
-    });
-    var rateRows = EVIDENCE.binary_rates.map(function (r) {
-      return h('tr', null,
-        h('td', { text: r.term }),
-        h('td', { class: 'num', text: String(r.n_with) }),
-        h('td', { class: 'num', text: (r.rate_with * 100).toFixed(1) + '%' }),
-        h('td', { class: 'num', text: (r.rate_without * 100).toFixed(1) + '%' }));
     });
     var droppedOdds = EVIDENCE.dropped_odds_terms.map(function (d) {
       return d.term + ' (AUC ' + d.auc[0] + ' / ' + d.auc[1] + ' vs base ' + d.base_auc[0] + ' / ' + d.base_auc[1] + '; Brier ' + d.brier[0] + ' / ' + d.brier[1] + ' vs base ' + d.base_brier[0] + ' / ' + d.base_brier[1] + ')';
@@ -419,7 +408,7 @@
       h('ol', null,
         h('li', { text: 'Value: a Huber size curve on the ' + curve.n + ' protocols whose token already trades (residual SD ' + curve.resid_sd + ' in log10), plus the wordProtocol term (' + curve.protocol_coef + ' log10, ' + curve.protocol_n + ' of ' + curve.n + ' curve rows — thin support, stated plainly; it stays only because both held-out splits and the walk-forward improved). Held-out MAE ' + curve.heldout_mae[0] + ' / ' + curve.heldout_mae[1] + ', five-fold MAE ' + curve.cv5_mae + '. Walk-forward: sorted by listing date, refit on everything listed before each protocol (first ' + wf.min_train + ' train only), ' + wf.n + ' predictions, median actual/predicted x' + wf.median_multiple + ', quartiles x' + wf.q25_multiple + '-x' + wf.q75_multiple + ', MAE ' + wf.mae_log10 + ' log10, ' + Math.round(wf.within_2x * 100) + '% within x2 and ' + Math.round(wf.within_3x * 100) + '% within x3 — no future row trains its own prediction. The spread is wide: value-if-launched is an order-of-magnitude estimate, and the rank ranges carry that uncertainty.' }),
         h('li', { text: 'Dropped from the value model — each failed to improve held-out error on both splits: ' + dropped + '.' }),
-        h('li', { text: 'Odds: peer odds, the share of similar protocols that have a token. Held-out AUC ' + odds.heldout_auc[0] + ' / ' + odds.heldout_auc[1] + ', Brier ' + odds.heldout_brier[0] + ' / ' + odds.heldout_brier[1] + ' against a base-rate Brier of ' + odds.constant_brier[0] + ' / ' + odds.constant_brier[1] + '; mean predicted odds ' + odds.heldout_mean_pred[0] + ' / ' + odds.heldout_mean_pred[1] + ' vs actual shares ' + odds.heldout_base_rate[0] + ' / ' + odds.heldout_base_rate[1] + ' (calibration-in-the-large). Name-shape terms (all-caps acronym word, Protocol, version suffix, Finance, Vault) read only the name text, and solChain reads only the chain list — symbol, gecko_id and market-cap presence define the label and are never features. Category, category peer launch rates and chain peer rates were tested and dropped: none improved both splits once name shape was in. This is a peer benchmark, not a prediction of whether or when a token is issued.' }),
+        h('li', { text: 'Odds: peer odds, the share of similar protocols that have a token. Held-out AUC ' + odds.heldout_auc[0] + ' / ' + odds.heldout_auc[1] + ', Brier ' + odds.heldout_brier[0] + ' / ' + odds.heldout_brier[1] + ' against a base-rate Brier of ' + odds.constant_brier[0] + ' / ' + odds.constant_brier[1] + '; mean predicted odds ' + odds.heldout_mean_pred[0] + ' / ' + odds.heldout_mean_pred[1] + ' vs actual shares ' + odds.heldout_base_rate[0] + ' / ' + odds.heldout_base_rate[1] + ' (calibration-in-the-large). Name-shape terms (all-caps acronym word, Protocol, version suffix, Finance, Vault, Yield) read only the name text, solChain reads only the chain list, and catChain reads only the category — symbol, gecko_id and market-cap presence define the label and are never features. Liquid, Staking and chain-in-name markers, the full category dummies, and category/chain peer launch rates were tested and dropped: none improved both splits (their scores ship below). This is a peer benchmark, not a prediction of whether or when a token is issued.' }),
         h('li', { text: 'Rank range: the 5th–95th percentile of the row\'s rank across ' + EVIDENCE.bootstrap_reps + ' bootstrap resamples that refit both models.' }),
         h('li', { text: 'Farm verdict, pro-rata and costed: expected value to one farmer is ' + (EVIDENCE.airdrop_pool_share * 100) + '% of implied value shared by about ' + EVIDENCE.typical_farmers + ' farmers (sensitivity at 1,000 / 2,000 / 4,000 in each detail view), minus gas and the T-bill return (' + (EVIDENCE.tbill_rate * 100) + '% a year, the hurdle) the locked capital would have earned, divided by active hours. FARM at $' + EVIDENCE.farm_threshold_usd_per_hour + ' or more net per active hour, WATCH at $0 or more (beats the T-bill hurdle), SKIP below $0.' }),
         h('li', { text: '"No token" means the snapshot records no token, never that the protocol has none.' })),
@@ -427,21 +416,12 @@
       h('div', { class: 'table-wrap' }, h('table', { class: 'term-table' },
         h('thead', null, h('tr', null, h('th', { scope: 'col', text: 'Term added' }), h('th', { scope: 'col', text: 'Held-out AUC before -> after' }), h('th', { scope: 'col', text: 'Held-out Brier before -> after' }))),
         h('tbody', null, termRows))),
-      h('p', { class: 'sub', text: 'Dropped from the odds model — failed to improve both splits: ' + droppedOdds + '. Category peer launch rates and chain peer rates were also tested and dropped in earlier generations for the same reason.' }),
-      h('h3', { text: 'Odds coefficients (standardised; odds ratio per +1 SD)' }),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'term-table' },
-        h('thead', null, h('tr', null, h('th', { scope: 'col', text: 'Term' }), h('th', { scope: 'col', text: 'Weight' }), h('th', { scope: 'col', text: 'Odds ratio / SD' }), h('th', { scope: 'col', text: 'Mean ± SD' }))),
-        h('tbody', null, coefRows))),
-      h('p', { class: 'sub', text: 'Intercept ' + odds.weights[0].toFixed(4) + ' at the snapshot means; base token rate ' + odds.base_rate + ' over ' + acct.odds_peer_n + ' protocols. The page recomputes every row from these weights, so the table and the board cannot drift apart.' }),
+      h('p', { class: 'sub', text: 'Dropped from the odds model — failed to improve both splits: ' + droppedOdds + '. Category peer launch rates and chain peer rates were also tested and dropped for the same reason. Base token rate ' + odds.base_rate + ' over ' + acct.odds_peer_n + ' protocols; the fitted weights ship in data.js and the page recomputes every row from them, so table and board cannot drift apart.' }),
       h('h3', { text: 'Held-out calibration — predicted quintiles vs actual token share' }),
       h('div', { class: 'table-wrap' }, h('table', { class: 'term-table' },
         h('thead', null, h('tr', null, h('th', { scope: 'col', text: 'Split / bin' }), h('th', { scope: 'col', text: 'Predicted range' }), h('th', { scope: 'col', text: 'n' }), h('th', { scope: 'col', text: 'Mean predicted' }), h('th', { scope: 'col', text: 'Actual share' }))),
         h('tbody', null, calibRows))),
       h('p', { class: 'sub', text: 'Bins are quintiles of predicted odds on each held-out split, scored from fits trained on the other split only. Mean predicted tracks the actual share up the range; the top bin is where the board lives.' }),
-      h('h3', { text: 'Binary terms — raw snapshot token rates' }),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'term-table' },
-        h('thead', null, h('tr', null, h('th', { scope: 'col', text: 'Term' }), h('th', { scope: 'col', text: 'n with' }), h('th', { scope: 'col', text: 'Token rate with' }), h('th', { scope: 'col', text: 'Token rate without' }))),
-        h('tbody', null, rateRows))),
       h('h3', { text: 'Value residuals, bootstrap widths, farm sensitivity' }),
       h('p', { class: 'sub', text: 'Value curve in-sample actual/predicted: p10 x' + diag.ratio_q10 + ', p25 x' + diag.ratio_q25 + ', median x' + diag.ratio_median + ', p75 x' + diag.ratio_q75 + ', p90 x' + diag.ratio_q90 + '; ' + Math.round(diag.within_2x * 100) + '% within x2, ' + Math.round(diag.within_3x * 100) + '% within x3. Walk-forward (out of sample): median x' + wf.median_multiple + ', quartiles x' + wf.q25_multiple + '-x' + wf.q75_multiple + '.' }),
       h('p', { class: 'sub', text: 'Bootstrap rank ranges over ' + EVIDENCE.bootstrap_reps + ' resamples refitting both models: median width ' + boot.median_width + ' ranks, mean ' + boot.mean_width + '; ' + Math.round(boot.share_width_le10 * 100) + '% of rows have width ≤10, and every top-10 row stays within rank ' + boot.top10_worst_hi + ' at the 95th percentile. Mid-board ranks are genuinely uncertain — the ranges say so instead of hiding it.' }),
@@ -473,7 +453,7 @@
         h('div', null, h('span', { text: 'Peer token odds' }), h('b', { class: 'num', text: oddsPct(row.token_odds) })),
         h('div', null, h('span', { text: 'Implied value' }), h('b', { class: 'num', text: usd(row.implied_value_usd) })),
         h('div', null, h('span', { text: 'Bootstrap rank range' }), h('b', { class: 'num', text: row.rank_lo + '–' + row.rank_hi }))),
-      h('p', { class: 'sub', text: 'Model ' + RADAR.model_version + ': the same functions score every protocol. The page recomputes this row as ' + usd(Math.round(again.expected)) + (Math.round(again.expected) === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' Peer odds are a benchmark across similar protocols, not a prediction of whether or when this one issues a token. This is an estimate, not a price, and "no token" means the snapshot records no token.' })));
+      h('p', { class: 'sub', text: 'Top odds drivers for this row (logit push vs the snapshot average): ' + again.drivers.map(function (d) { return d.term + ' ' + (d.push >= 0 ? '+' : '') + d.push.toFixed(2); }).join(' · ') + '. Model ' + RADAR.model_version + ': the same functions score every protocol, and the page recomputes this row as ' + usd(Math.round(again.expected)) + (Math.round(again.expected) === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' Peer odds are a benchmark across similar protocols, not a prediction of whether or when this one issues a token. "No token" means the snapshot records no token.' })));
     detail.appendChild(h('section', { class: 'detail-section' },
       h('h3', { text: 'Farm verdict — ' + row.farm_verdict }),
       h('div', { class: 'equation' },
@@ -490,10 +470,8 @@
       return n.toLocaleString('en-US') + ' farmers: ' + (netH >= 0 ? '+' : '') + '$' + netH.toFixed(2) + '/h';
     }).join(' · ');
     detail.appendChild(h('section', { class: 'detail-section' },
-      h('h3', { text: 'Farm sensitivity — farmer count' }),
-      h('p', { class: 'sub', text: 'Net per active hour if the ' + (EVIDENCE.airdrop_pool_share * 100) + '% farmer pool is split by fewer or more farmers than the assumed ' + EVIDENCE.typical_farmers + ': ' + sens + '. The verdict above uses ' + EVIDENCE.typical_farmers + '.' })));
-    detail.appendChild(h('section', { class: 'detail-section' },
-      h('h3', { text: 'Farm plan — 7 steps' }),
+      h('h3', { text: 'Farm plan — 7 steps, costed' }),
+      h('p', { class: 'sub', text: 'Sensitivity: net per active hour at ' + sens + ' (verdict uses ' + EVIDENCE.typical_farmers + ').' }),
       h('ol', { class: 'steps' }, steps.map(function (s) {
         var at = s.indexOf(' Cost: ');
         var action = at >= 0 ? s.slice(0, at) : s;
@@ -512,7 +490,7 @@
     shell.appendChild(topBar());
     if (ui.evidence) {
       // Evidence deep link (#evidence=1): the method panel first, so
-      // the calibration/coefficient tables are one link away instead
+      // the term and calibration tables are one link away instead
       // of below the cover and 198 board rows.
       shell.appendChild(methodPanel());
     } else {
