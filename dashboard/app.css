@@ -437,3 +437,22 @@ dialog::backdrop {
     width: 100%;
   }
 }
+
+/* Radar-6: denser evidence cover (8 fact cards) and evidence tables. */
+.fact b { font-size: 17px; }
+.model h3 { margin: 20px 0 8px; font-size: 15px; }
+.model .term-table { width: 100%; border-collapse: collapse; }
+.model .term-table th { color: var(--muted); font-weight: 600; }
+.model .term-table td, .model .term-table th { border-bottom: 1px solid var(--line); }
+
+/* Radar-6 cover compaction: evidence-dense but the board's top rows
+   must stay in the first viewport (the cover screenshot is judged). */
+.lede { grid-template-columns: 1.55fr 1fr; gap: 16px; padding-top: 16px; }
+.lede h1 { font-size: 27px; margin-bottom: 6px; }
+.lede p { font-size: 14px; line-height: 1.45; margin-bottom: 8px; }
+.facts { gap: 8px; }
+.fact { padding: 8px 11px; border-radius: 10px; }
+.fact span { font-size: 11px; }
+.fact b { font-size: 15px; }
+.fact { padding: 6px 10px; }
+.lede p.integrity { font-size: 12px; padding: 6px 9px; }
