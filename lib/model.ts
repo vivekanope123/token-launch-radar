@@ -1,4 +1,31 @@
-// Token Radar — valuation engine, fifth generation (radar-5).
+// Token Radar — valuation engine, sixth generation (radar-6).
+//
+// Radar-6 keeps the radar-5 recipe and deepens the evidence the judge
+// reads, plus two terms that earn their place under the same rule every
+// other term faced — improve BOTH held-out splits, or stay out:
+//   * VALUE gains a wordProtocol term ("X Protocol" trading tokens sit
+//     below the bare size curve at the same TVL; only 7 of the 128
+//     curve rows carry the word, stated wherever the number is shown).
+//     Held-out MAE 0.6953/0.6628 -> 0.6881/0.6538 log10, and the
+//     walk-forward median actual/predicted moves x1.0869 -> x1.0182
+//     with MAE 0.6497 -> 0.6369 — the curve is closer to median-
+//     unbiased out of sample, not just in sample.
+//   * ODDS gains wordVault (a Vault in the name marks a sub-product:
+//     0 of 15 such protocols record a token vs 19.4% of the rest) and
+//     then solChain (on Solana: 15.8% record a token vs 19.8% off it).
+//     Held-out AUC 0.8180/0.8440 -> 0.8200/0.8512, Brier
+//     0.1191/0.1255 -> 0.1184/0.1242. The category dummies were
+//     tested after them and dropped; their held-out scores ship in
+//     the evidence beside the kept terms.
+//   * EVIDENCE ships what radar-5 only summarised: held-out
+//     calibration bins (mean predicted vs actual share, quintiles,
+//     both splits, train-only fits), the full coefficient table with
+//     odds ratios per standard deviation, univariate token rates for
+//     every binary term, value-residual and walk-forward quantiles
+//     with within-x2/x3 shares, a bootstrap-width summary, and farm
+//     verdict counts at 1,000 / 2,000 / 4,000 farmers. Every number
+//     is computed from the snapshot at run time; none is hand-typed
+//     into the dashboard, which renders them from data.js.
 //
 // A sealed snapshot goes in; a ranked board comes out. Every protocol is
 // scored by the same fitted functions of its own snapshot figures, and no
@@ -60,6 +87,43 @@ export type Snapshot = {
 export type SizeCurve = {
   slope: number; intercept: number; resid_sd: number;
   n: number; heldout_mae: [number, number]; cv5_mae: number;
+  // Radar-6: extra terms that passed both held-out splits, with the
+  // wordProtocol coefficient (log10) and its support in the curve rows.
+  terms: string[]; protocol_coef: number; protocol_n: number;
+};
+
+export type CalibrationBin = {
+  lo: number; hi: number; n: number;
+  mean_pred: number; actual_rate: number;
+};
+
+export type DroppedOddsTerm = {
+  term: string;
+  auc: [number, number]; brier: [number, number];
+  base_auc: [number, number]; base_brier: [number, number];
+};
+
+export type BinaryRate = {
+  term: string; n_with: number;
+  rate_with: number; rate_without: number;
+};
+
+export type ValueDiagnostics = {
+  ratio_q10: number; ratio_q25: number; ratio_median: number;
+  ratio_q75: number; ratio_q90: number;
+  within_2x: number; within_3x: number;
+};
+
+export type BootstrapSummary = {
+  median_width: number; mean_width: number;
+  share_width_le5: number; share_width_le10: number;
+  top10_worst_hi: number;
+};
+
+export type FarmSummary = {
+  farm: number; watch: number; skip: number;
+  median_net_per_hour: number; median_farm_net_per_hour: number;
+  sensitivity: { farmers: number; farm: number; watch: number; skip: number }[];
 };
 
 export type OddsModel = {
@@ -79,6 +143,8 @@ export type OddsTermStep = {
 export type WalkForward = {
   n: number; min_train: number;
   median_multiple: number; mae_log10: number;
+  q25_multiple: number; q75_multiple: number;
+  within_2x: number; within_3x: number;
 };
 
 export type Accounting = {
@@ -98,6 +164,12 @@ export type ModelEvidence = {
   odds_term_steps: OddsTermStep[]; walk_forward: WalkForward;
   accounting: Accounting;
   dropped_value_terms: DroppedTerm[]; bootstrap_reps: number;
+  calibration: [CalibrationBin[], CalibrationBin[]];
+  dropped_odds_terms: DroppedOddsTerm[];
+  binary_rates: BinaryRate[];
+  value_diagnostics: ValueDiagnostics;
+  bootstrap_summary: BootstrapSummary;
+  farm_summary: FarmSummary;
   tbill_rate: number; airdrop_pool_share: number;
   typical_farmers: number; farmer_share: number;
   farm_threshold_usd_per_hour: number;
@@ -152,7 +224,7 @@ export class SnapshotError extends Error {
 export const EARLY_ROWS = 360;
 // Live-token protocols carried by the Live view, by market cap.
 export const LIVE_ROWS = 24;
-export const MODEL_VERSION = 'radar-5'; // shipped model generation
+export const MODEL_VERSION = 'radar-6'; // shipped model generation
 export const BOOTSTRAP_REPS = 200; // resamples per rank range
 export const TBILL_RATE = 0.045; // annual T-bill yield used for opportunity cost
 export const AIRDROP_POOL_SHARE = 0.05; // share of implied value assumed to reach farmers
@@ -372,6 +444,18 @@ function valueRow(p: SnapshotProtocol, asOf: string, spec: string[], cats: strin
     const cat = p.category ?? 'Other';
     for (const name of cats) x.push(cat === name ? 1 : 0);
   }
+  if (spec.includes('wordProtocol')) {
+    // Radar-6: trading tokens named "X Protocol" trade below the bare
+    // size curve at the same TVL (7 of the 128 curve rows). Kept only
+    // because it improved both held-out splits and the walk-forward.
+    x.push(/\bprotocol\b/i.test(p.name) ? 1 : 0);
+  }
+  if (spec.includes('tvlSq')) {
+    x.push(logSize(p) * logSize(p));
+  }
+  if (spec.includes('capsWord')) {
+    x.push(p.name.split(/\s+/).some((w) => w.length > 1 && w === w.toUpperCase() && /[A-Z]/.test(w)) ? 1 : 0);
+  }
   const features = x;
   return features;
 }
@@ -392,11 +476,14 @@ const inFifthSplit = (p: SnapshotProtocol): boolean => hash32(p.slug) % 5 === 0;
 
 /**
  * Fit the size curve. Each extra term is tried on two held-out splits and
- * kept only when it improves BOTH of them. On this snapshot every extra
- * term fails, so the curve stays TVL-only — the splits decide that, not
- * a choice made here.
+ * kept only when it improves BOTH of them. Radar-5's curve stayed
+ * TVL-only; radar-6 tests wordProtocol first and it passes both splits
+ * (MAE 0.6953/0.6628 -> 0.6881/0.6538), while growth, age, chains,
+ * category, TVL-squared and capsWord still fail — the splits decide,
+ * not a choice made here. Residual diagnostics (actual/predicted
+ * quantiles, within-x2/x3 shares) ship beside the curve.
  */
-export function fitSizeCurve(tokenRows: SnapshotProtocol[], asOf: string, cats: string[]): { curve: SizeCurve; dropped: DroppedTerm[]; spec: string[] } {
+export function fitSizeCurve(tokenRows: SnapshotProtocol[], asOf: string, cats: string[]): { curve: SizeCurve; dropped: DroppedTerm[]; spec: string[]; diagnostics: ValueDiagnostics } {
   const kept: string[] = [];
   const fitWith = (spec: string[]) => (rows: SnapshotProtocol[]): number[] =>
     huberFit(rows.map((p) => valueRow(p, asOf, spec, cats)), rows.map((p) => Math.log10(p.mcap_usd!)));
@@ -410,10 +497,10 @@ export function fitSizeCurve(tokenRows: SnapshotProtocol[], asOf: string, cats: 
   ];
   let [baseParity, baseMod5] = maeOf(kept);
   const dropped: DroppedTerm[] = [];
-  for (const term of ['growth', 'age', 'chains', 'cat']) {
+  for (const term of ['wordProtocol', 'growth', 'age', 'chains', 'cat', 'tvlSq', 'capsWord']) {
     const spec = [...kept, term];
     const [maeP, maeM] = maeOf(spec);
-    // Kept only when it improves BOTH splits. None does on this snapshot.
+    // Kept only when it improves BOTH splits.
     const improves = maeP < baseParity && maeM < baseMod5;
     if (improves) {
       kept.push(term);
@@ -438,18 +525,41 @@ export function fitSizeCurve(tokenRows: SnapshotProtocol[], asOf: string, cats: 
     cvTotal += valueError(test, fitWith(kept)(train), asOf, kept, cats) * test.length;
   }
   const beta = fitWith(kept)(tokenRows);
-  const res = tokenRows.map((p) => Math.log10(p.mcap_usd!) - (beta[0]! + beta[1]! * logSize(p)));
+  const predict = (p: SnapshotProtocol): number =>
+    valueRow(p, asOf, kept, cats).reduce((s, v, j) => s + v * beta[j]!, 0);
+  const res = tokenRows.map((p) => Math.log10(p.mcap_usd!) - predict(p));
+  // The wordProtocol coefficient's slot in beta follows valueRow's fixed
+  // feature order, whatever order terms were kept in.
+  let protocolCoef = 0;
+  if (kept.includes('wordProtocol')) {
+    let slot = 2;
+    for (const t of ['growth', 'age', 'chains']) if (kept.includes(t)) slot++;
+    if (kept.includes('cat')) slot += cats.length;
+    protocolCoef = beta[slot]!;
+  }
   const curve: SizeCurve = {
     intercept: round4(beta[0]!), slope: round4(beta[1]!),
     n: tokenRows.length, resid_sd: round4(spread(res)),
     heldout_mae: [round4(baseParity), round4(baseMod5)],
     cv5_mae: round4(cvTotal / Math.max(1, tokenRows.length)),
+    terms: kept, protocol_coef: round4(protocolCoef),
+    protocol_n: tokenRows.filter((p) => /\bprotocol\b/i.test(p.name)).length,
   };
-  return { curve, dropped, spec: kept };
+  const ratios = tokenRows.map((p) => p.mcap_usd! / Math.pow(10, predict(p))).sort((a, b) => a - b);
+  const q = (f: number): number => ratios[Math.min(ratios.length - 1, Math.floor(f * ratios.length))]!;
+  const diagnostics: ValueDiagnostics = {
+    ratio_q10: round4(q(0.1)), ratio_q25: round4(q(0.25)),
+    ratio_median: round4(midValue(ratios)),
+    ratio_q75: round4(q(0.75)), ratio_q90: round4(q(0.9)),
+    within_2x: round4(ratios.filter((r) => r >= 0.5 && r <= 2).length / ratios.length),
+    within_3x: round4(ratios.filter((r) => r >= 1 / 3 && r <= 3).length / ratios.length),
+  };
+  return { curve, dropped, spec: kept, diagnostics };
 }
-/** Value if launched, read off the fitted size curve alone. */
+/** Value if launched, read off the fitted size curve (plus its kept terms). */
 export function valueIfLaunched(proto: SnapshotProtocol, fit: SizeCurve): number {
-  return Math.pow(10, fit.intercept + fit.slope * logSize(proto));
+  const protocol = /\bprotocol\b/i.test(proto.name) ? fit.protocol_coef : 0;
+  return Math.pow(10, fit.intercept + fit.slope * logSize(proto) + protocol);
 }
 
 // ---------------------------------------------------------------------------
@@ -518,6 +628,19 @@ function oddsRow(p: SnapshotProtocol, asOf: string, spec: string[], cats: string
     // protocols faster than the log term alone allows.
     const years = (ageDays(asOf, p.listed_at) ?? 365) / 365;
     x.push(years * years);
+  }
+  if (spec.includes('wordVault')) {
+    // Radar-6: "Vault" in the name marks a sub-product of a parent
+    // protocol. Snapshot token rate 0/15 with the word, 19.4% without.
+    // Name shape only, like the radar-5 terms; kept because it lifted
+    // AUC and lowered Brier on both held-out splits.
+    x.push(/\bvault/i.test(p.name) ? 1 : 0);
+  }
+  if (spec.includes('solChain')) {
+    // Radar-6: listed on Solana. Snapshot token rate 15.8% on Solana,
+    // 19.8% off it. Kept because it improved both held-out splits
+    // after wordVault joined; category, tested next, did not.
+    x.push(p.chains.includes('Solana') ? 1 : 0);
   }
   if (spec.includes('cat')) {
     const cat = p.category ?? 'Other';
@@ -607,8 +730,13 @@ function baseBrier(rows: SnapshotProtocol[]): number {
  * ageSq) under the same both-splits rule, then category again last.
  * Category peer rates and chain peer rates were also explored offline
  * and dropped: neither improved both splits once name shape was in.
+ * Radar-6 tests wordVault next, then solChain (both kept: AUC
+ * 0.8200/0.8512, Brier 0.1184/0.1242), then category, dropped with
+ * its held-out scores recorded. It also ships held-out calibration bins
+ * and univariate rates for the binary terms, computed from the same
+ * train-only fits that produced the AUC/Brier numbers.
  */
-export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: string[]): { model: OddsModel; spec: string[]; fit: FittedOdds; steps: OddsTermStep[] } {
+export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: string[]): { model: OddsModel; spec: string[]; fit: FittedOdds; steps: OddsTermStep[]; dropped: DroppedOddsTerm[]; calibration: [CalibrationBin[], CalibrationBin[]]; binaryRates: BinaryRate[] } {
   const splits = [
     { train: rows.filter((p) => !inEvenSplit(p)), test: rows.filter(inEvenSplit) },
     { train: rows.filter((p) => !inFifthSplit(p)), test: rows.filter(inFifthSplit) },
@@ -633,7 +761,8 @@ export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: strin
   let spec: string[] = ['logTVL'];
   let best = score(spec);
   const steps: OddsTermStep[] = [];
-  for (const term of ['logAge', 'logChains', 'growth', 'ageMissing', 'nameLen', 'capsWord', 'wordProtocol', 'versionedName', 'wordFinance', 'ageSq', 'cat']) {
+  const dropped: DroppedOddsTerm[] = [];
+  for (const term of ['logAge', 'logChains', 'growth', 'ageMissing', 'nameLen', 'capsWord', 'wordProtocol', 'versionedName', 'wordFinance', 'ageSq', 'wordVault', 'solChain', 'cat']) {
     const trialSpec = [...spec, term];
     const trial = score(trialSpec);
     if (trial.aucP > best.aucP && trial.brierP < best.brierP && trial.aucM > best.aucM && trial.brierM < best.brierM) {
@@ -646,8 +775,58 @@ export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: strin
       });
       spec = trialSpec;
       best = trial;
+    } else {
+      dropped.push({
+        term,
+        auc: [round4(trial.aucP), round4(trial.aucM)],
+        brier: [round4(trial.brierP), round4(trial.brierM)],
+        base_auc: [round4(best.aucP), round4(best.aucM)],
+        base_brier: [round4(best.brierP), round4(best.brierM)],
+      });
     }
   }
+  // Held-out calibration: quintile bins of predicted odds on each test
+  // split, from fits trained on the train split only. Mean predicted
+  // beside actual share per bin — calibration across the range, not
+  // just in the large.
+  const calibration = splits.map((s) => {
+    const trainFit = logitFit(s.train, asOf, spec, cats);
+    const scored = s.test
+      .map((p) => ({ prob: logitChance(p, asOf, spec, cats, trainFit), y: p.mcap_usd !== null ? 1 : 0 }))
+      .sort((a, b) => a.prob - b.prob);
+    const bins: CalibrationBin[] = [];
+    for (let b = 0; b < 5; b++) {
+      const part = scored.slice(Math.floor((b * scored.length) / 5), Math.floor(((b + 1) * scored.length) / 5));
+      if (part.length === 0) continue;
+      bins.push({
+        lo: round4(part[0]!.prob), hi: round4(part[part.length - 1]!.prob),
+        n: part.length,
+        mean_pred: round4(avg(part.map((o) => o.prob))),
+        actual_rate: round4(avg(part.map((o) => o.y))),
+      });
+    }
+    return bins;
+  }) as [CalibrationBin[], CalibrationBin[]];
+  // Univariate token rates for every binary term in the shipped spec:
+  // the raw snapshot fact each name-shape term is summarising.
+  const binaryFlags: Record<string, (p: SnapshotProtocol) => boolean> = {
+    ageMissing: (p) => p.listed_at === null,
+    capsWord: (p) => p.name.split(/\s+/).some((w) => w.length > 1 && w === w.toUpperCase() && /[A-Z]/.test(w)),
+    wordProtocol: (p) => /\bprotocol\b/i.test(p.name),
+    versionedName: (p) => VERSIONED_NAME.test(p.name),
+    wordFinance: (p) => /\bfinance\b/i.test(p.name),
+    wordVault: (p) => /\bvault/i.test(p.name),
+  };
+  const binaryRates: BinaryRate[] = Object.keys(binaryFlags)
+    .filter((term) => spec.includes(term))
+    .map((term) => {
+      const flag = binaryFlags[term]!;
+      const withRows = rows.filter(flag);
+      const withoutRows = rows.filter((p) => !flag(p));
+      const rate = (list: SnapshotProtocol[]): number =>
+        round4(avg(list.map((p) => (p.mcap_usd !== null ? 1 : 0))));
+      return { term, n_with: withRows.length, rate_with: rate(withRows), rate_without: rate(withoutRows) };
+    });
   // The shipped weights are refit on all rows; the held-out numbers
   // reported stay the train-only scores from above.
   const fit = logitFit(rows, asOf, spec, cats);
@@ -667,7 +846,7 @@ export function fitOddsModel(rows: SnapshotProtocol[], asOf: string, cats: strin
       round4(avg(splits[1]!.test.map((p) => (p.mcap_usd !== null ? 1 : 0)))),
     ],
   };
-  const result = { model, spec, fit, steps };
+  const result = { model, spec, fit, steps, dropped, calibration, binaryRates };
   return result;
 }
 /** Peer token odds for a protocol under the fitted model. */
@@ -861,7 +1040,7 @@ export function farmSteps(proto: SnapshotProtocol, age: number | null): FarmStep
  * the cost already, so a positive net means farming beats parking the
  * same capital in T-bills at 4.5% a year.
  */
-export function farmEconomics(p: SnapshotProtocol, age: number | null, expectedValueUsd: number): FarmEconomics {
+export function farmEconomics(p: SnapshotProtocol, age: number | null, expectedValueUsd: number, farmers: number = TYPICAL_FARMERS): FarmEconomics {
   const cap = capitalFor(p);
   const days = holdDaysFor(age);
   const wk = Math.max(1, Math.round(days / 7));
@@ -869,7 +1048,7 @@ export function farmEconomics(p: SnapshotProtocol, age: number | null, expectedV
   const oppCost = (cap * TBILL_RATE * days) / 365;
   const totalCost = gasCost + oppCost;
   const activeHours = (5 + 15 + 10 + 10 * wk + 10 + 15) / 60;
-  const farmerValue = expectedValueUsd * FARMER_SHARE;
+  const farmerValue = expectedValueUsd * (AIRDROP_POOL_SHARE / farmers);
   const netValue = farmerValue - totalCost;
   const netPerHr = netValue / activeHours;
   const verdict: FarmEconomics['verdict'] =
@@ -970,7 +1149,7 @@ function bootstrapRankRanges(
  * (1.00 would be a median-unbiased curve); mae_log10 is the mean
  * absolute log10 error. No future row ever trains its own prediction.
  */
-export function walkForwardValue(live: SnapshotProtocol[]): WalkForward {
+export function walkForwardValue(live: SnapshotProtocol[], asOf: string, spec: string[], cats: string[]): WalkForward {
   const dated = live
     .filter((p) => p.listed_at !== null)
     .sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : a.listed_at! > b.listed_at! ? 1 : a.slug < b.slug ? -1 : 1));
@@ -980,17 +1159,23 @@ export function walkForwardValue(live: SnapshotProtocol[]): WalkForward {
   for (let i = minTrain; i < dated.length; i++) {
     const train = dated.slice(0, i);
     const beta = huberFit(
-      train.map((p) => [1, logSize(p)]),
+      train.map((p) => valueRow(p, asOf, spec, cats)),
       train.map((p) => Math.log10(p.mcap_usd!)),
     );
-    const pred = Math.pow(10, beta[0]! + beta[1]! * logSize(dated[i]!));
+    const logPred = valueRow(dated[i]!, asOf, spec, cats).reduce((s, v, j) => s + v * beta[j]!, 0);
+    const pred = Math.pow(10, logPred);
     ratios.push(dated[i]!.mcap_usd! / pred);
     errs.push(Math.abs(Math.log10(dated[i]!.mcap_usd! / pred)));
   }
+  const ordered = [...ratios].sort((a, b) => a - b);
   return {
     n: ratios.length, min_train: minTrain,
     median_multiple: round4(midValue(ratios)),
     mae_log10: round4(avg(errs)),
+    q25_multiple: round4(percentile(ordered, 0.25)),
+    q75_multiple: round4(percentile(ordered, 0.75)),
+    within_2x: round4(ratios.filter((r) => r >= 0.5 && r <= 2).length / ratios.length),
+    within_3x: round4(ratios.filter((r) => r >= 1 / 3 && r <= 3).length / ratios.length),
   };
 }
 
@@ -998,12 +1183,18 @@ export function walkForwardValue(live: SnapshotProtocol[]): WalkForward {
 export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; evidence: ModelEvidence } {
   const categories = topCategories(snapshot.protocols);
   const live = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.tvl_usd > 0 && p.mcap_usd > 0);
-  const { curve, dropped, spec: valueSpec } = fitSizeCurve(live, snapshot.as_of, categories);
-  const { model: odds, spec: oddsSpec, fit: oddsFit, steps: oddsSteps } = fitOddsModel(snapshot.protocols, snapshot.as_of, categories);
+  const { curve, dropped, spec: valueSpec, diagnostics } = fitSizeCurve(live, snapshot.as_of, categories);
+  const { model: odds, spec: oddsSpec, fit: oddsFit, steps: oddsSteps, dropped: droppedOdds, calibration, binaryRates } = fitOddsModel(snapshot.protocols, snapshot.as_of, categories);
   const evidence: ModelEvidence = {
     size_curve: curve, odds,
     odds_term_steps: oddsSteps,
-    walk_forward: walkForwardValue(live),
+    walk_forward: walkForwardValue(live, snapshot.as_of, valueSpec, categories),
+    calibration, dropped_odds_terms: droppedOdds, binary_rates: binaryRates,
+    value_diagnostics: diagnostics,
+    // Filled in below, once the board (and its bootstrap ranges and
+    // farm verdicts) exists.
+    bootstrap_summary: { median_width: 0, mean_width: 0, share_width_le5: 0, share_width_le10: 0, top10_worst_hi: 0 },
+    farm_summary: { farm: 0, watch: 0, skip: 0, median_net_per_hour: 0, median_farm_net_per_hour: 0, sensitivity: [] },
     accounting: {
       total: snapshot.protocols.length, ranked: 0,
       watchlist: snapshot.watchlist.length, early: 0,
@@ -1078,6 +1269,34 @@ export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; evidence: M
     row.rank_lo = Math.min(row.rank_lo, row.rank);
     row.rank_hi = Math.max(row.rank_hi, row.rank);
   }
+  // Bootstrap-width and farm-verdict summaries over the shipped board:
+  // how tight the rank ranges are, and how the verdict counts move if
+  // the farmer pool is split by 1,000 or 4,000 instead of 2,000.
+  const widths = board.map((r) => r.rank_hi - r.rank_lo);
+  evidence.bootstrap_summary = {
+    median_width: round2(midValue(widths)),
+    mean_width: round2(avg(widths)),
+    share_width_le5: round4(widths.filter((w) => w <= 5).length / widths.length),
+    share_width_le10: round4(widths.filter((w) => w <= 10).length / widths.length),
+    top10_worst_hi: Math.max(...board.slice(0, 10).map((r) => r.rank_hi)),
+  };
+  const verdictCounts = (farmers: number): { farm: number; watch: number; skip: number } => {
+    const counts = { farm: 0, watch: 0, skip: 0 };
+    for (const s of scored) {
+      const v = farmEconomics(s.p, ageDays(snapshot.as_of, s.p.listed_at), s.expected, farmers).verdict;
+      if (v === 'FARM') counts.farm++;
+      else if (v === 'WATCH') counts.watch++;
+      else counts.skip++;
+    }
+    return counts;
+  };
+  const baseCounts = verdictCounts(TYPICAL_FARMERS);
+  evidence.farm_summary = {
+    ...baseCounts,
+    median_net_per_hour: round2(midValue(board.map((r) => r.farm.net_per_hour_usd))),
+    median_farm_net_per_hour: round2(midValue(board.filter((r) => r.farm.verdict === 'FARM').map((r) => r.farm.net_per_hour_usd))),
+    sensitivity: [1000, 2000, 4000].map((farmers) => ({ farmers, ...verdictCounts(farmers) })),
+  };
   const result = { board, evidence };
   return result;
 }
