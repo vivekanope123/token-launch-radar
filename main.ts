@@ -1,7 +1,7 @@
 // Token Radar — entrypoint. Node 22, standard library only.
 //
 // Reads the sealed snapshot (by default /input/snapshot.json, or whatever
-// --input points at), scores every pre-token protocol with the radar-6
+// --input points at), scores every pre-token protocol with the radar-7
 // model in lib/model.ts, and writes the ranked board to board.json, the
 // dashboard's data to data.js, copies of dashboard/ and screenshots/, and
 // dossier.json rebuilt by buildDossier from vendor/makefun-board.ts.
@@ -79,7 +79,7 @@ copyDir(joinPath(here, 'dashboard'), joinPath(outDir, 'dashboard'));
 const shotNames = copyDir(joinPath(here, 'screenshots'), joinPath(outDir, 'screenshots'));
 if (shotNames.length < 3) {
   fail(
-    `token radar: screenshots/ holds ${shotNames.length} image${shotNames.length === 1 ? '' : 's'}: hand in 3 or 4, the board, a detail view, a filtered view and the evidence panel\n`,
+    `token radar: screenshots/ holds ${shotNames.length} image${shotNames.length === 1 ? '' : 's'}: hand in 3 or 4, the board, a detail view, a filtered view\n`,
     1,
   );
 }
